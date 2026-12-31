@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Meet Notes to Claude",
-  "version": "1.22.0",
+  "version": "1.23.0",
   "description": "Records Google Meet audio (you + others), transcribes it on this Mac with Whisper, and saves English notes.",
   "icons": {
     "16": "icon16.png",

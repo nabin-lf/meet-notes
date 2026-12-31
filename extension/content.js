@@ -297,6 +297,15 @@
   // One piece of glass: a capsule that grows into the words and shrinks again.
   const PILL = 142, HEAD = 44, OPEN = 440, MENU = 372;
   let home = [0, 0], hovering = false, sized = "";
+  // Reading back: the words stay open while the mouse is on them or they are scrolled up.
+  let over = false, stick = true, leaving = 0;
+  const reading = () => over || !stick;
+  function toLatest() {
+    stick = true;
+    const b = panel?.querySelector(".body");
+    if (b) b.scrollTop = b.scrollHeight;
+    panel?.querySelector(".glass").classList.remove("back", "attop");
+  }
   function place(x, y) {
     home = [Math.max(12, Math.min(innerWidth - PILL - 12, x)), Math.max(12, Math.min(innerHeight - HEAD - 12, y))];
     host.style.left = home[0] + "px"; host.style.top = home[1] + "px";
@@ -376,11 +385,13 @@
       button:hover{background:rgba(255,255,255,.3)} button:active{transform:scale(.92)} button:focus-visible{outline:2px solid #fff;outline-offset:1px}
       button svg{width:18px;height:18px;fill:currentColor} button[aria-pressed="true"]{background:#fff;color:#1c1c1e}
 
-      .body{position:relative;z-index:1;flex:1;min-height:0;overflow:hidden;opacity:0;transition:opacity .2s;display:flex;flex-direction:column;justify-content:flex-end;padding:4px 20px 16px 16px}
-      .open .body{opacity:1;transition-delay:.12s}
+      .body{position:relative;z-index:1;flex:1;min-height:0;overflow:hidden auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:rgba(255,255,255,.45) transparent;opacity:0;transition:opacity .2s;display:flex;flex-direction:column;padding:4px 20px 16px 16px}
+      .open .body{opacity:1;transition-delay:.12s;pointer-events:auto}
+      .latest{display:none;position:absolute;z-index:2;left:50%;bottom:10px;translate:-50% 0;width:auto;height:28px;padding:0 13px;border-radius:14px;font-size:13px;font-weight:600;background:#fff;color:#1c1c1e;pointer-events:auto}
+      .latest:hover{background:#e6e6ea} .open.back .latest{display:grid} .up .latest{bottom:54px}
       .up .body{padding:16px 20px 0 16px}
-      .feed{flex:none;display:flex;flex-direction:column;gap:12px;width:404px;max-width:calc(100vw - 60px)}
-      .long .body{-webkit-mask:linear-gradient(transparent,#000 40px);mask:linear-gradient(transparent,#000 40px)}
+      .feed{flex:none;margin-top:auto;display:flex;flex-direction:column;gap:12px;width:404px;max-width:calc(100vw - 60px)}
+      .long:not(.attop) .body{-webkit-mask:linear-gradient(transparent,#000 40px);mask:linear-gradient(transparent,#000 40px)}
       .turn{display:grid;grid-template-columns:32px 1fr;gap:0 11px;align-items:start}
       .turn:not(:last-child){opacity:.82}
       .face{width:32px;height:32px;border-radius:50%;overflow:hidden;display:grid;place-items:center;font-weight:600;font-size:14px;color:#1c1c1e;background:rgba(255,255,255,.82);box-shadow:0 0 0 1px rgba(255,255,255,.4)}
@@ -402,6 +413,7 @@
         <span class="acts"><button data-a="pause"></button><button data-a="cc" aria-pressed="true" aria-label="Live words" title="Live words">${ICON.cc}</button><button data-a="open" aria-label="Open notes" title="Open notes">${ICON.notes}</button></span>
       </div>
       <div class="body"><div class="feed"></div></div>
+      <button class="latest" data-a="latest">Latest words</button>
     </div>`;
     const glass = root.querySelector(".glass"), head = root.querySelector(".head");
     root.addEventListener("click", (e) => {
@@ -409,7 +421,24 @@
       if (a === "pause") window.postMessage({ __meetNotesPause: !audio.paused }, "*");
       if (a === "cc") { ccOn = !ccOn; try { localStorage.setItem("meetNotesCC", ccOn ? "1" : "0"); } catch (_) {} updatePanel(inCall()); }
       if (a === "open") openNotes();
+      if (a === "latest") { toLatest(); updatePanel(inCall()); }
     });
+    const body = root.querySelector(".body");
+    glass.addEventListener("pointerenter", () => { clearTimeout(leaving); over = true; updatePanel(inCall()); });
+    glass.addEventListener("pointerleave", () => {
+      clearTimeout(leaving);
+      leaving = setTimeout(() => {
+        over = false; updatePanel(inCall());
+        // left scrolled up: go back to the newest words after 30 s
+        if (!stick) leaving = setTimeout(() => { toLatest(); updatePanel(inCall()); }, 30000);
+      }, 600);
+    });
+    body.addEventListener("scroll", () => {
+      stick = body.scrollHeight - body.scrollTop - body.clientHeight < 24;
+      glass.classList.toggle("back", !stick);
+      glass.classList.toggle("attop", !stick && body.scrollTop < 4);
+    });
+    new ResizeObserver(() => { if (stick) body.scrollTop = body.scrollHeight; }).observe(body);
     const menu = (on) => { hovering = on; glass.classList.toggle("menu", on); fit(); };
     head.addEventListener("pointerenter", () => menu(true));
     head.addEventListener("pointerleave", () => menu(false));
@@ -486,8 +515,11 @@
     const pb = $('[data-a="pause"]'), want = audio.paused ? "Resume notes" : "Pause notes";
     if (pb.title !== want) { pb.innerHTML = audio.paused ? ICON.play : ICON.pause; pb.title = want; pb.setAttribute("aria-label", want); }
     $('[data-a="cc"]').setAttribute("aria-pressed", String(ccOn));
-    const now = audio.paused || !ccOn ? [] : turns(30000).slice(-3);
+    const all = ccOn ? pastTurns() : [];
+    const now = reading() ? all : audio.paused ? [] : all.slice(-3).filter((x) => Date.now() - x.end < 40000);
     if (now.length) showTurns($(".feed"), now);
+    else if (!ccOn) toLatest();
+    if (stick) $(".body").scrollTop = $(".body").scrollHeight;
     glass.classList.toggle("open", !!now.length);
     glass.classList.toggle("long", $(".feed").scrollHeight > 236);
     fit();
@@ -495,14 +527,39 @@
   // Lines to show, neighbouring lines of one person joined into one turn.
   const mine = (l) => /\(you\)/.test(l.speaker);
   const who = (l) => (mine(l) ? "You" : l.speaker.replace(/^Others \((.+)\?\)$/, "$1"));
-  function turns(within) {
+  function turns() {
     const src = latest.live || [], out = []; // already in English
     for (const l of src) {
-      if (within && Date.now() - Date.parse(l.t) > within + 10000) continue;
       if (/^(um+|uh+|hmm+|mm+|you|えっと|えー+|うーん)[.。…]*$/i.test(l.text)) continue;
       const n = who(l), last = out.at(-1);
       if (last && last.n === n) last.text += (/[\u3000-\u9fff]$/.test(last.text) ? "\u3000" : " ") + l.text;
       else out.push({ n, text: l.text });
+    }
+    return out;
+  }
+  // The helper sends only the last 90 s. Everything seen in this call is kept here, so
+  // it can be scrolled back. A line can still change while its sentence is unfinished.
+  let past = []; // {t, speaker, text} with t in ms
+  function remember(live) {
+    if (!live.length) return;
+    const fresh = live.map((l) => ({ t: Date.parse(l.t), speaker: l.speaker, text: l.text }));
+    const same = (a, b) => mine(a) === mine(b) && Math.abs(a.t - b.t) < 1000;
+    // a very recent line the helper no longer sends was a wrong first guess
+    past = past.filter((p) => Date.now() - p.t > 25000 || fresh.some((f) => same(p, f)));
+    for (const f of fresh) {
+      const p = past.find((x) => same(x, f));
+      if (p) { p.speaker = f.speaker; p.text = f.text; } else past.push(f);
+    }
+    past.sort((a, b) => a.t - b.t);
+    past = past.slice(-600);
+  }
+  function pastTurns() {
+    const out = [];
+    for (const l of past) {
+      if (/^(um+|uh+|hmm+|mm+|you|えっと|えー+|うーん)[.。…]*$/i.test(l.text)) continue;
+      const n = who(l), last = out.at(-1);
+      if (last && last.n === n && last.text.length < 240 && l.t - last.end < 15000) { last.text += " " + l.text; last.end = l.t; }
+      else out.push({ n, text: l.text, end: l.t, key: l.t + (mine(l) ? "you" : "") });
     }
     return out;
   }
@@ -511,10 +568,9 @@
   // 山田太郎 is shown as 山田太郎 (Yamada); the English names come from names.txt.
   const shown = (n) => { const e = (latest.names || {})[n]; return esc(e ? `${n} (${e})` : n); };
   function showTurns(feed, list) {
-    const count = {}, used = new Set();
-    const els = [...list].reverse().map((x) => {
-      count[x.n] = (count[x.n] || 0) + 1;
-      const key = x.n + "#" + count[x.n];
+    const used = new Set();
+    const els = list.map((x, i) => {
+      const key = x.key + x.n;
       used.add(key);
       let el = cards.get(key);
       if (!el) {
@@ -529,15 +585,15 @@
         el.querySelector("p").innerHTML = `${esc(x.text.slice(0, i))}<span class="new">${esc(x.text.slice(i))}</span>`;
         el.__text = x.text;
       }
-      face(el.querySelector(".face"), x.n);
+      face(el.querySelector(".face"), x.n, i >= list.length - 3); // camera pictures for the newest only
       return el;
-    }).reverse();
+    });
     for (const [k, el] of cards) if (!used.has(k)) { el.remove(); cards.delete(k); }
     els.forEach((el, i) => { if (feed.children[i] !== el) feed.insertBefore(el, feed.children[i] || null); });
   }
   // The speaker's own camera picture; their initial when the camera is off.
-  function face(box, name) {
-    const tile = [...document.querySelectorAll("[data-participant-id]")].find((t) => name === "You"
+  function face(box, name, live) {
+    const tile = live && [...document.querySelectorAll("[data-participant-id]")].find((t) => name === "You"
       ? [...t.querySelectorAll("button[aria-label]")].some((b) => /Backgrounds and effects|Reframe|背景/.test(b.getAttribute("aria-label")) ) || /Backgrounds and effects/.test(t.textContent)
       : nameOf(t) === name && t.getBoundingClientRect().width > 40);
     const v = tile && [...tile.querySelectorAll("video")].find((x) => x.srcObject && x.videoWidth && x.getBoundingClientRect().width > 40);
@@ -566,7 +622,7 @@
     if (!inCall() || Date.now() - asked < (live ? 1500 : 10000)) return;
     asked = Date.now();
     tell({ type: "meet-notes-latest", code, live }, (r) => {
-      if (r && r.lines) latest = r;
+      if (r && r.lines) { latest = r; remember(r.live || []); }
     });
   }, 500);
 

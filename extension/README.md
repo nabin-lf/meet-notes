@@ -17,6 +17,7 @@ The extension needs its helper program running on the same Mac. On its own it ca
 | What | How |
 | --- | --- |
 | Pause, live words on/off, open notes | Hover over the pill |
+| Read earlier words | Move the mouse onto the pill or the words, then scroll up. They stay open while you read. **Latest words** jumps back to now |
 | Move the pill | Drag it |
 | Floating video when you leave the tab | Opens by itself if the browser allows "Automatic picture-in-picture" for meet.google.com. `Alt+P` opens it by hand |
 | All your notes | http://127.0.0.1:47823/ (only opens on your own Mac) |
