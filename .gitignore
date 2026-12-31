@@ -1,0 +1,13 @@
+# Private or generated: never commit recordings, transcripts or your name.
+audio/
+state/
+backup/
+models/
+dist/
+__pycache__/
+name.txt
+*.log
+*.wav
+*.webm
+live.ch*.json
+.DS_Store

@@ -1,0 +1,4 @@
+# Known mishearings, one per line: heard = correct. Used at once, no restart needed.
+# Only add phrases nobody would really say.
+heart fix = hotfix
+プーリック = プルリク

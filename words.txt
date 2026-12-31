@@ -1,0 +1,3 @@
+Work meeting about the release.
+Hotfix, pull request, staging, production.
+ホットフィックス, プルリク, ステージング, 本番, マージ.
