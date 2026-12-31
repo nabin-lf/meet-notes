@@ -231,7 +231,7 @@ def page_list(items):
                     f"{f'<p>{inline(s[1])}</p>' if s else ''}</a>")
     js = ("<script>const q=document.querySelector('.find');q.oninput=()=>document.querySelectorAll('.row').forEach(r=>"
           "r.hidden=!r.textContent.toLowerCase().includes(q.value.toLowerCase()))</script>")
-    return shell("Meeting notes", "" + bar() + "<div class=doc><h1>Meeting notes</h1><div class=meta style='margin-top:8px'>Stored on this Mac in ~/.claude/meetings</div>"
+    return shell("Meeting notes", "" + bar() + "<div class=doc><h1>Meeting notes</h1><div class=meta style='margin-top:8px'>Stored on this computer in ~/.claude/meetings</div>"
                  "<input class=find type=search placeholder='Search meetings, people, summaries' aria-label='Search meetings'>"
                  + ("".join(rows) or "<section>No meetings yet. Join a Google Meet call and it appears here.</section>") + "</div>", js=js)
 

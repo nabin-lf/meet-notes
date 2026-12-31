@@ -2,7 +2,7 @@
 
 Records your Google Meet calls, shows what people say in English while they talk, and writes English notes when you leave. Works with Japanese and English speech.
 
-The extension needs its helper program running on the same Mac. On its own it cannot transcribe or save notes.
+The extension needs its helper program running on the same computer. On its own it cannot transcribe or save notes.
 
 ## Before you use it
 
@@ -20,7 +20,7 @@ The extension needs its helper program running on the same Mac. On its own it ca
 | Read earlier words | Move the mouse onto the pill or the words, then scroll up. They stay open while you read. **Latest words** jumps back to now |
 | Move the pill | Drag it |
 | Floating video when you leave the tab | Opens by itself if the browser allows "Automatic picture-in-picture" for meet.google.com. `Alt+P` opens it by hand |
-| All your notes | http://127.0.0.1:47823/ (only opens on your own Mac) |
+| All your notes | http://127.0.0.1:47823/ (only opens on your own computer) |
 
 - Your microphone is recorded only while you are unmuted in Meet.
 - The pill hides while you share your own screen. Recording continues.
@@ -28,25 +28,26 @@ The extension needs its helper program running on the same Mac. On its own it ca
 
 ## Setup
 
-Needs an Apple Silicon Mac, Homebrew, Dia or Chrome, about 2 GB of free space, and Claude Code signed in to your own account. So far it has been used on real calls in Dia only.
+Needs macOS (with Homebrew), Linux or Windows, a Chromium browser (Chrome, Edge, Brave, Dia, Arc, Vivaldi, Opera), about 2 GB of free space, and Claude Code signed in to your own account.
 
 ### 1. Install and run the server
 
-Open Terminal and run:
+Open a terminal and run:
 
 ```sh
 git clone https://github.com/nabin-lf/meet-notes.git
 cd meet-notes
-bash install.sh
+bash install.sh                                          # macOS, Linux
+powershell -ExecutionPolicy Bypass -File install.ps1     # Windows
 ```
 
 It installs Whisper and the audio tools, asks for your name as Meet shows it, downloads the speech model (1.1 GB) and starts the server. Do this outside a call: the download can slow your connection.
 
-The server starts by itself when you log in to your Mac and keeps running in the background. It repairs itself: it starts again if it crashes, replaces Whisper if it stops or freezes, and tries failed audio and notes again. You never need to start it before a call.
+The server starts by itself when you log in and keeps running in the background. It repairs itself: it starts again if it crashes, replaces Whisper if it stops or freezes, and tries failed audio and notes again. You never need to start it before a call.
 
 It works with Google Meet in the browser only, not with the Zoom or Teams apps.
 
-To check or control it:
+To check or control it on a Mac:
 
 ```sh
 curl http://127.0.0.1:47823/status                       # should answer "ok": true
@@ -54,14 +55,18 @@ launchctl kickstart -k gui/$(id -u)/local.meet-notes     # restart
 launchctl bootout gui/$(id -u)/local.meet-notes          # stop until next login
 ```
 
+On Linux use `systemctl --user status meet-notes`, `restart` or `stop`. On Windows run `install.ps1` again to restart it.
+
 For English notes, install Claude Code and sign in by running `claude` once.
 
-### 2. Load the extension into Dia or Chrome
+### 2. Load the extension into your browser
 
-1. Open `dia://extensions` in Dia, or `chrome://extensions` in Chrome.
+1. Open `chrome://extensions`. Every Chromium browser understands this address.
 2. Turn on **Developer mode** (top right).
 3. Click **Load unpacked**.
-4. In the file window press `Cmd+Shift+G`, paste `~/.local/share/meet-notes/extension`, press Enter and click **Select**.
+4. Choose `.local/share/meet-notes/extension` in your home folder. It is hidden: on a Mac press `Cmd+Shift+G` and paste `~/.local/share/meet-notes/extension`, on Linux press `Ctrl+L` and paste the path, on Windows paste `%USERPROFILE%\.local\share\meet-notes\extension` into the folder box.
+
+   A browser installed as a Snap cannot read hidden folders. Copy the folder to a visible place and choose the copy.
 5. Reload any open Meet tab.
 
 Load it in one browser only, and leave the folder where it is: the browser reads it from there.
@@ -76,7 +81,7 @@ Run `git pull` in the cloned folder, then `bash install.sh` again. Your name, wo
 
 ## Installing Whisper
 
-Whisper is the speech recognition. It runs on your Mac, is free, and needs no account or key. `install.sh` does all of this for you; use these steps only to do it by hand or to check it.
+Whisper is the speech recognition. It runs on your computer, is free, and needs no account or key. The installer does all of this for you; use these steps only to do it by hand on a Mac or to check it.
 
 1. Install Homebrew from https://brew.sh if `brew --version` does not work.
 2. Install Whisper and the audio tools:
@@ -119,7 +124,7 @@ To show a Japanese name with its English one, add it to `names.txt` in the same 
 
 ## Where your data goes
 
-- Audio is transcribed on your Mac and is never uploaded.
+- Audio is transcribed on your computer and is never uploaded.
 - After the call, the transcript text and up to 20 screenshots are sent to Claude through your own account to write the notes.
 - Notes are in `~/.claude/meetings`. Audio is in `~/.local/share/meet-notes/audio` and is kept until you delete it.
 
@@ -127,6 +132,7 @@ To show a Japanese name with its English one, add it to `names.txt` in the same 
 
 | Problem | Try |
 | --- | --- |
+| "Helper is off. Audio is kept" | The helper is not running. Start it (see Setup); the browser then sends what it kept |
 | No pill in the call | Check the extension is on, then reload the Meet tab |
 | "No sound from others yet" while people talk | Reload the Meet tab |
 | No words appear | Open http://127.0.0.1:47823/status. If it does not answer, start the helper. If it does, look in `whisper.log` and check the model file is complete |

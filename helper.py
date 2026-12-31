@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Local helper for the "Meet Notes to Claude" Dia extension.
+"""Local helper for the "Meet Notes to Claude" browser extension.
 
 Listens on 127.0.0.1:47823.
   POST /meeting  meeting state from Meet (attendees, start/end, captions if any)
@@ -32,6 +32,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import viewer  # noqa: E402
 
+WINDOWS = os.name == "nt"
+if WINDOWS and not sys.flags.utf8_mode:
+    sys.exit("Start this with: python -X utf8 helper.py")  # else Japanese text is saved broken
+
 PORT = 47823
 WAIT = 25
 HOME = os.path.expanduser("~")
@@ -39,12 +43,18 @@ OUT = f"{HOME}/.claude/meetings"
 BASE = f"{HOME}/.local/share/meet-notes"
 STATE = f"{BASE}/state"
 AUDIO = f"{BASE}/audio"
-MODEL = f"{BASE}/models/ggml-large-v3-q5_0.bin"
-os.environ["PATH"] = f"/opt/homebrew/bin:/usr/local/bin:{HOME}/.local/bin:" + os.environ.get("PATH", "/usr/bin:/bin")
+try:
+    with open(f"{BASE}/model.txt") as _f:  # written by install.py --model
+        MODEL = f"{BASE}/models/ggml-{_f.read().strip()}.bin"
+except OSError:
+    MODEL = f"{BASE}/models/ggml-large-v3-q5_0.bin"
+os.environ["PATH"] = os.pathsep.join([f"{BASE}/whisper", "/opt/homebrew/bin", "/usr/local/bin", f"{HOME}/.local/bin",
+                                      os.environ.get("PATH", "/usr/bin:/bin")])
 CLAUDE = shutil.which("claude") or "claude"
 FFMPEG = shutil.which("ffmpeg") or "ffmpeg"
 WHISPER_SERVER = shutil.which("whisper-server") or "whisper-server"
 ASR_PORT = 47824
+ASR_TIMEOUT = 180 if sys.platform == "darwin" else 900  # without a GPU a long sentence takes minutes
 try:
     with open(f"{BASE}/name.txt") as _f:  # your name exactly as Meet shows it
         NAME = _f.read().strip() or "Me"
@@ -89,9 +99,10 @@ def parse(iso):
 
 def load(k):
     p = f"{STATE}/{k}.json"
-    if os.path.exists(p):
-        with open(p) as f:
-            return json.load(f)
+    with lock:  # Windows cannot replace a file while somebody reads it
+        if os.path.exists(p):
+            with open(p) as f:
+                return json.load(f)
     return {"meeting": {}, "audio_lines": [], "pending": 0, "final": False, "summarized": False}
 
 
@@ -135,6 +146,20 @@ def talker(talk, t0, t1):
     # Meet's icon can start late or stop early: take the nearest person within 1.5 s
     near = [(max(x["a"] - b, a - x["b"]), x["n"]) for x in talk or [] if x["n"] not in (NAME, "You")]
     return min(near)[1] if near and min(near)[0] <= 1500 else None
+
+
+def add_quiet(said, dur, t0, talk):
+    """Add the moments where Meet shows somebody speaking but the sound is so faint
+    that it was taken for silence, or a person with a weak microphone would vanish."""
+    base, out = t0.timestamp(), [list(u) for u in said]
+    for x in sorted((x for x in talk or [] if x["n"] not in (NAME, "You")), key=lambda x: x["a"]):
+        a, b = max(0.0, x["a"] / 1000 - base - 0.4), min(dur, x["b"] / 1000 - base + 0.4)
+        if b - a >= 1.6 and all(b <= u[0] + 0.8 or a >= u[1] - 0.8 for u in out):
+            while b - a > 14:
+                out.append([a, a + 14])
+                a += 14
+            out.append([a, b])
+    return sorted(out)
 
 
 def by_person(said, t0, talk):
@@ -203,7 +228,12 @@ def render(k, st):
 
 def kill_whisper(why):
     log(f"whisper-server {why}, restarting it")
-    subprocess.run(["/usr/bin/pkill", "-9", "-f", f"whisper-server.*--port {ASR_PORT}"])
+    if WINDOWS:
+        subprocess.run(["powershell", "-NoProfile", "-Command", "Get-CimInstance Win32_Process -Filter "
+                        f"\"Name='whisper-server.exe' AND CommandLine LIKE '%--port {ASR_PORT}%'\" | "
+                        "ForEach-Object { Stop-Process -Id $_.ProcessId -Force }"])
+    else:
+        subprocess.run(["pkill", "-9", "-f", f"whisper-server.*--port {ASR_PORT}"])
 
 
 def start_whisper():
@@ -234,7 +264,7 @@ def start_whisper():
         try:
             with open(f"{BASE}/whisper.log", "w") as f:
                 proc = subprocess.Popen([WHISPER_SERVER, "-m", MODEL, "--host", "127.0.0.1", "--port", str(ASR_PORT),
-                                         "-l", "auto"], stdout=f, stderr=f)
+                                         "-l", "auto", "-t", str(max(4, (os.cpu_count() or 4) // 2))], stdout=f, stderr=f)
             log("whisper-server started")
         except OSError as e:
             proc = None
@@ -243,14 +273,18 @@ def start_whisper():
 
 
 CJK = re.compile(r"[\u3040-\u30ff\u4e00-\u9fff]")
+NEPALI = re.compile(r"[\u0900-\u097f]")
 
 
-def hints(english=False):
-    """Names and work words from words.txt: Whisper recognises them better. Japanese
-    hints make it answer in Japanese, so translating uses only the English lines."""
+def hints(lang=None):
+    """Names and work words from words.txt: Whisper recognises them better. A hint pulls
+    the answer into its own script, so Nepali speech gets only the Nepali lines, English
+    only the English ones and Japanese those two without Nepali. No language: all lines."""
+    fits = {None: lambda ln: True, "ne": NEPALI.search, "ja": lambda ln: not NEPALI.search(ln),
+            "en": lambda ln: not NEPALI.search(ln) and not CJK.search(ln)}[lang]
     try:
         with open(f"{BASE}/words.txt") as f:
-            return " ".join(ln.strip() for ln in f if ln.strip() and not (english and CJK.search(ln)))
+            return " ".join(ln.strip() for ln in f if ln.strip() and fits(ln))
     except OSError:
         return ""
 
@@ -301,11 +335,13 @@ def clean(text):
     return "" if len(text) > 12 and text in known else text
 
 
-def ask_whisper(wav, lang, english, short=False, prompt=""):
+def ask_whisper(wav, lang, english, seconds=30, prompt="", detect=False):
+    """detect: also say which language it sounds like, which takes about 1.5 s more."""
     b = uuid.uuid4().hex
-    fields = {"response_format": "verbose_json", "temperature": "0", "language": lang, "prompt": prompt, "translate": "true" if english else "false"}
-    if short:  # clips under 15 s need only half of the 30 s window: twice as fast
-        fields["audio_ctx"] = "768"
+    fields = {"response_format": "verbose_json", "temperature": "0", "language": lang, "prompt": prompt, "translate": "true" if english else "false",
+              "no_language_probabilities": "false" if detect else "true"}
+    if seconds < 14:  # Whisper always looks at 30 s; looking only as far as the sound goes is 2 to 3 times faster
+        fields["audio_ctx"] = str(max(512, int(seconds * 50) + 100))
     body = b"".join(f'--{b}\r\nContent-Disposition: form-data; name="{n}"\r\n\r\n{v}\r\n'.encode() for n, v in fields.items())
     with open(wav, "rb") as f:
         body += f'--{b}\r\nContent-Disposition: form-data; name="file"; filename="a.wav"\r\n\r\n'.encode() + f.read()
@@ -313,8 +349,11 @@ def ask_whisper(wav, lang, english, short=False, prompt=""):
     req = urllib.request.Request(f"http://127.0.0.1:{ASR_PORT}/inference", body, {"Content-Type": f"multipart/form-data; boundary={b}"})
     for attempt in range(20):
         try:
-            with urllib.request.urlopen(req, timeout=180) as r:
-                return json.load(r)
+            with urllib.request.urlopen(req, timeout=ASR_TIMEOUT) as r:
+                r = json.load(r)
+                # Whisper can say it all again after the sound is over: no speech starts there.
+                r["segments"] = [s for i, s in enumerate(r.get("segments") or []) if not i or s.get("start", 0) < seconds - 0.45]
+                return r
         except urllib.error.HTTPError:
             raise
         except TimeoutError:
@@ -352,6 +391,24 @@ def utterances(wav):
     return [u for u in joined if u[1] - u[0] >= 0.45], dur
 
 
+def repeats_at(parts):
+    """Which phrase says an earlier one again, or None. Whisper does that when the
+    language changes without a pause: it repeats itself instead of hearing the rest."""
+    seen = set()
+    for i, s in enumerate(parts):
+        text = re.sub(r"\W", "", s["text"]).lower()
+        if len(text) >= 8 and text in seen:
+            return i
+        seen.add(text)
+    return None
+
+
+def all_katakana(r):
+    """Real Japanese sentences are full of hiragana; "グッドモーニング" is somebody speaking English."""
+    text = "".join(s["text"] for s in r.get("segments") or [])
+    return len(re.findall(r"[\u30a1-\u30fa]", text)) >= 5 and len(re.findall(r"[\u3041-\u3096\u4e00-\u9fff]", text)) < len(text) * 0.15
+
+
 heard_last = {"lang": "ja"}  # language of the latest clear sentence
 STOCK = re.compile(r"^((thank you|thanks|bye|gracias|you)\W*)+$", re.I)
 
@@ -379,7 +436,7 @@ def hear(wav, a, b, live=False, done=True, seen=None, others=False, parts=False)
     """Text of one utterance: as spoken (Japanese or English), or in English for the
     live words. An unfinished live sentence gets a quick pass without language detection.
     seen: did Meet show somebody speaking at this moment? None when not known."""
-    part = f"{wav[:-4]}.part.wav"
+    part, rest = f"{wav[:-4]}.part.wav", None
     subprocess.run([FFMPEG, "-y", "-hide_banner", "-loglevel", "error", "-ss", f"{max(0.0, a - 0.2):.2f}", "-t", f"{b - a + 0.4:.2f}",
                     "-i", wav, part], check=True, timeout=20)
     if others and not seen and loudness(part) < (-50 if seen is None else -45):
@@ -387,27 +444,45 @@ def hear(wav, a, b, live=False, done=True, seen=None, others=False, parts=False)
         return ""
     while not live and live_busy.is_set():  # people are waiting for the live words
         time.sleep(0.2)
-    short = live and b - a < 14.5
-    prompt = hints(english=live or b - a < 2.5) if b - a >= 2.5 or (seen and b - a >= 0.8) else ""  # on short noise hints do harm
-    lang = "auto" if done else heard_last["lang"]
-    r = ask_whisper(part, lang, live, short, "" if lang == "ne" else prompt)
+    def ask(lang, detect=False):
+        prompt = ""
+        if b - a >= 2.5 or (seen and b - a >= 0.8):  # on short noise hints do harm
+            prompt = hints(lang if not live else "en") if not (live and lang == "ne") else ""
+        return ask_whisper(part, lang, live, b - a + 0.4, prompt, detect)
+    # People mostly go on in the language of the sentence before: try that one and look
+    # at the same time what it really is. Only a change of language needs a second pass.
+    lang = heard_last["lang"]
+    r = ask(lang, detect=done)
+    p = r.get("language_probabilities")
+    if p and not made_up(r, seen):
+        # Whisper knows Japanese and English, but seldom recognises Nepali: it guesses Hindi,
+        # Persian, Korean and more, none of them surely. So whatever is neither is Nepali.
+        ja, en = p.get("ja", 0), p.get("en", 0)
+        if ja > 0.05:  # short Japanese sentences can sound a little Korean or Chinese
+            ja += p.get("ko", 0) + p.get("zh", 0) + p.get("yue", 0)
+        score = {"ja": ja, "en": en, "ne": 1 - ja - en}
+        best = max(score, key=score.get)
+        if best != lang:
+            lang = best
+            r = ask(lang)
+        # English with a strong Japanese accent is taken for Japanese and written in katakana.
+        if lang == "ja" and not live and all_katakana(r):
+            lang = "en"
+            r = ask(lang)
+        if b - a >= 2.5 and score[lang] > 0.6:
+            heard_last["lang"] = lang
     if made_up(r, seen):
         os.remove(part)
         return ""
-    if done:
-        # Japanese, English or Nepali. Never force another language into one of these
-        # without looking: Whisper then invents fluent sentences nobody said.
-        p = r.get("language_probabilities") or {}
-        score = {"ja": p.get("ja", 0), "en": p.get("en", 0), "ne": p.get("ne", 0) + p.get("hi", 0)}
-        lang = max(score, key=score.get)
-        top = {"japanese": "ja", "english": "en"}.get(r.get("detected_language"))
-        if lang == "ne" or top != lang:
-            r = ask_whisper(part, lang, live, short, "" if lang == "ne" else prompt)
-        if b - a >= 2.5 and score[lang] > 0.6:
-            heard_last["lang"] = lang  # for sentences that are not finished yet
     if live and CJK.search(" ".join(s["text"] for s in r.get("segments") or [])):  # not translated: ask again, plainly
-        r = ask_whisper(part, "ne" if lang == "ne" else "ja", True, short)
+        r = ask_whisper(part, "ne" if lang == "ne" else "ja", True, b - a + 0.4)
     os.remove(part)
+    i = repeats_at(r.get("segments") or [])
+    if i:  # keep what came before and hear the rest by itself, in its own language
+        cut = max(0.0, a - 0.2) + r["segments"][i].get("start", 0)
+        r["segments"] = r["segments"][:i]
+        if cut - a >= 1 and b - cut >= 1:
+            rest = hear(wav, cut, b, live, done, seen, others, parts)
     good = [s["text"].strip() for s in r.get("segments") or []
             if not (s.get("no_speech_prob", 0) > 0.6 and s.get("avg_logprob", 0) < -0.8)]
     if parts:  # each phrase with its own time, so names can be added without cutting the sound
@@ -415,9 +490,9 @@ def hear(wav, a, b, live=False, done=True, seen=None, others=False, parts=False)
                 if not (s.get("no_speech_prob", 0) > 0.6 and s.get("avg_logprob", 0) < -0.8)]
         whole = clean(" ".join(t for _, _, t in said if t and not HALLUCINATIONS.match(t)))
         said = [(x, max(x, y), fix_words(no_video_phrases(t))) for x, y, t in said if t and not HALLUCINATIONS.match(t)] if whole else []
-        return [p for p in said if p[2]]
+        return [p for p in said if p[2]] + (rest or [])
     text = fix_words(clean(" ".join(t for t in good if t and not HALLUCINATIONS.match(t))))
-    return "" if live and CJK.search(text) else text
+    return f"{'' if live and CJK.search(text) else text} {rest or ''}".strip()
 
 
 def transcribe_channel(wav, t0=None, talk=None):
@@ -426,18 +501,17 @@ def transcribe_channel(wav, t0=None, talk=None):
     come out wrong; the phrases are then split where Meet shows another speaker."""
     res = []
     at = lambda s: t0 + timedelta(seconds=s)
-    for a, b in utterances(wav)[0]:
+    said, dur = utterances(wav)
+    for a, b in add_quiet(said, dur, t0, talk) if talk else said:
         seen = bool(talker(talk, at(a), at(b))) if talk else None
         last = None
         for x, y, text in hear(wav, a, b, seen=seen, others=talk is not None, parts=True) or []:
-            who = talker(talk, at(x), at(y)) if talk else None
+            who = "me" if talk is None else talker(talk, at(x), at(y))
             if last is not None and who == last:
                 res[-1] = (res[-1][0], y, f"{res[-1][2]} {text}")
             else:
                 res.append((x, y, text))
-            last = who if talk else ""
-            if not talk:
-                last = None  # names unknown: keep phrases apart
+            last = who  # None, a name not known, keeps phrases apart
     return res
 
 
@@ -498,15 +572,22 @@ def live_worker():
             t0, t1 = parse(started), parse(ended)
             for key in [x for x in live_done if x[0] != path]:
                 del live_done[key]
-            keep = [x for x in live_lines.get(k, {}).get("lines", []) if parse(x["t"]) < t0]
+            before = live_lines.get(k, {}).get("lines", [])
+            keep = [x for x in before if parse(x["t"]) < t0]
             got = []
+
+            def show(lines):  # called after every sentence, so nobody waits for the last one
+                lines = [x for x in lines if parse(x["t"]) > t1 - timedelta(seconds=90)]
+                live_lines[k] = {"at": time.time(), "lines": sorted(lines, key=lambda x: parse(x["t"]))}
+
             for ch, who in ((0, ME), (1, "Others")):
                 wav = f"{BASE}/live.ch{ch}.wav"
-                subprocess.run([FFMPEG, "-y", "-hide_banner", "-loglevel", "error", "-i", path,
+                # the piece is still being recorded, so "ended too early" is normal: do not log it
+                subprocess.run([FFMPEG, "-y", "-hide_banner", "-loglevel", "fatal", "-i", path,
                                 "-af", f"pan=mono|c0=c{ch}", "-ar", "16000", wav], check=True, timeout=20)
                 said, dur = utterances(wav)
                 if ch:
-                    said = by_person(said, t0, talk)
+                    said = by_person(add_quiet(said, dur, t0, talk), t0, talk)
                 for a, b in said:
                     if b < dur - 40:
                         continue
@@ -522,10 +603,9 @@ def live_worker():
                             live_done[key] = line
                     if line["text"]:
                         got.append(line)
-            limit = t1 - timedelta(seconds=90)
-            lines = sorted((x for x in keep + got if parse(x["t"]) > limit), key=lambda x: parse(x["t"]))
+                        show(keep + got + [x for x in before if parse(x["t"]) > max(parse(y["t"]) for y in got)])
+            show(keep + got)
             live_lag[k] = round(time.time() - t1.timestamp(), 1)
-            live_lines[k] = {"at": time.time(), "lines": lines}
         except Exception as e:
             log(f"live {path}: {e}")
 
@@ -533,9 +613,13 @@ def live_worker():
 def live_preview(code, k, path, body):
     if time.time() - live_wanted.get(code, 0) < 15 and jobs.qsize() < 3:
         try:
+            live_jobs.get_nowait()  # still waiting its turn: the newer recording holds the same sound and more
+        except queue.Empty:
+            pass
+        try:
             live_jobs.put_nowait((k, path, body.get("startedAt"), body.get("endedAt"), body.get("talk")))
         except queue.Full:
-            pass  # still busy with the previous one: skip
+            pass  # another request was quicker
 
 
 def enqueue(k, st, path, started):
@@ -610,7 +694,8 @@ def english_notes(k):
         + transcript[:250000]
     )
     try:
-        r = subprocess.run([CLAUDE, "-p", prompt, "--allowedTools", "Read"], cwd=OUT,
+        # The prompt goes in as input: Windows and Linux refuse command lines this long.
+        r = subprocess.run([CLAUDE, "-p", "--allowedTools", "Read"], input=prompt, cwd=OUT,
                            capture_output=True, text=True, timeout=1800)
         if r.returncode == 0 and r.stdout.strip():
             with lock:
@@ -646,7 +731,7 @@ def page_meeting(k):
 
 class H(BaseHTTPRequestHandler):
     def _allowed(self):
-        """Only the extension and pages opened directly on this Mac. Websites are
+        """Only the extension and pages opened directly on this computer. Websites are
         refused, so no page you visit can read or write your meeting notes."""
         host = self.headers.get("Host", "").split(":")[0]
         origin = self.headers.get("Origin")
@@ -700,7 +785,7 @@ class H(BaseHTTPRequestHandler):
             if p.startswith("/files/"):
                 rel = p[7:]
                 full = os.path.realpath(f"{OUT}/{rel}")
-                if not full.startswith(os.path.realpath(OUT) + "/") or not os.path.isfile(full):
+                if not full.startswith(os.path.realpath(OUT) + os.sep) or not os.path.isfile(full):
                     return self._send(404, "not found")
                 return self._send(200, open(full, "rb").read(), "image/jpeg")
         except Exception as e:
@@ -834,7 +919,7 @@ def retry_failed(tries):
 
 def heal(threads):
     """Every 15 s: is every part alive and does this server answer? If not, quit, and
-    macOS starts a fresh copy within seconds. Nothing is lost: the queue is on disk."""
+    the system (or keep_running) starts a fresh copy within seconds. Nothing is lost: the queue is on disk."""
     deaf, tries, last = 0, {}, time.time()
     while True:
         time.sleep(15)
@@ -855,10 +940,24 @@ def heal(threads):
                 log(f"retry: {e}")
 
 
+def keep_running():
+    """For systems without launchd or systemd: start the helper again whenever it stops."""
+    hidden = {"creationflags": subprocess.CREATE_NO_WINDOW} if WINDOWS else {}  # else ffmpeg flashes windows
+    python = sys.executable.replace("pythonw.exe", "python.exe")
+    while True:
+        with open(f"{BASE}/helper.log", "a") as f:
+            subprocess.run([python, "-X", "utf8", os.path.abspath(__file__)], stdin=subprocess.DEVNULL, stdout=f, stderr=f, **hidden)
+        time.sleep(3)
+
+
 if __name__ == "__main__":
+    if "--keep-running" in sys.argv:
+        keep_running()
+    ThreadingHTTPServer.allow_reuse_address = not WINDOWS  # there it would let two helpers share the port
+    server = ThreadingHTTPServer(("127.0.0.1", PORT), H)  # first: a second copy must stop before touching the queue
     resume()
     parts = [threading.Thread(target=f, name=f.__name__, daemon=True) for f in (worker, start_whisper, live_worker)]
     for part in parts:
         part.start()
     threading.Thread(target=heal, args=(parts,), daemon=True).start()
-    ThreadingHTTPServer(("127.0.0.1", PORT), H).serve_forever()
+    server.serve_forever()

@@ -8,7 +8,7 @@
 // picks up the remote audio from the <audio>/<video> elements Meet plays, and
 // opens its own microphone stream (muted whenever your Meet mic is muted).
 (() => {
-  const VERSION = 8;
+  const VERSION = 9;
   if ((window.__meetNotesAudio || 0) >= VERSION) return;
   if (window.__meetNotesAudioStop) window.__meetNotesAudioStop(); // stop an older copy
   window.__meetNotesAudio = VERSION;
@@ -105,12 +105,24 @@
     status.pcs = pcs.size;
   }
 
-  let ctx, left, right, native, decoded, anD, merger, dest, micGain, anL, anR;
+  let ctx, left, right, raw, native, decoded, anD, anN, merger, dest, micGain, anL, anR;
   const lv = (an) => { if (!an) return 0; const b = new Float32Array(an.fftSize); an.getFloatTimeDomainData(b);
     let s = 0; for (const x of b) s += x * x; return Math.min(1, Math.sqrt(s / b.length) * 6); };
   const levelTimer = setInterval(() => {
+    if (ctx) pickRoute();
     if (ctx) window.postMessage({ __meetNotesLevel: [lv(anL), lv(anR)] }, "*");
   }, 120);
+  // Meet plays voices either plainly or through its own decoder, and can change over in the
+  // middle of a call. Take the decoder while it has sound, so no voice is recorded twice,
+  // and go back to the plain route once only that one has had sound for half a second.
+  let alone = 0;
+  function pickRoute() {
+    if (lv(anD) > 0.01) { alone = 0; native.gain.value = 0; }
+    else if (!native.gain.value && lv(anN) > 0.01) {
+      alone = alone || Date.now();
+      if (Date.now() - alone > 500) native.gain.value = 1;
+    }
+  }
   function graph() {
     if (ctx) return;
     ctx = new AudioContext({ sampleRate: 48000 });
@@ -118,9 +130,10 @@
     merger = ctx.createChannelMerger(2);
     left = ctx.createGain();
     right = ctx.createGain();
-    native = ctx.createGain(); decoded = ctx.createGain(); // plain WebRTC / decoded by Meet
-    native.connect(right); decoded.connect(right);
+    raw = ctx.createGain(); native = ctx.createGain(); decoded = ctx.createGain(); // plain WebRTC / decoded by Meet
+    raw.connect(native); native.connect(right); decoded.connect(right);
     anD = ctx.createAnalyser(); anD.fftSize = 512; decoded.connect(anD);
+    anN = ctx.createAnalyser(); anN.fftSize = 512; raw.connect(anN);
     left.connect(merger, 0, 0);
     right.connect(merger, 0, 1);
     anL = ctx.createAnalyser(); anR = ctx.createAnalyser();
@@ -140,8 +153,8 @@
   }
   function addRemote(t) {
     if (!t || t.readyState === "ended" || remoteTracks.has(t) || micTracks.has(t)) return;
-    graph(); // must exist before `right` is read
-    try { plug(t, native); } catch (e) { status.error = String(e); return; } // retried by the next scan
+    graph(); // must exist before `raw` is read
+    try { plug(t, raw); } catch (e) { status.error = String(e); return; } // retried by the next scan
     // Chrome only decodes a remote track for Web Audio while an element plays it.
     const el = new Audio(); el.muted = true; el.srcObject = new MediaStream([t]); el.play().catch(() => {});
     keep.set(t, el);
@@ -170,8 +183,6 @@
       }
     });
     status.decoded = taps.size;
-    // Never record the same voice twice: once decoded audio is heard, use only that.
-    if (anD && lv(anD) > 0.01) native.gain.value = 0;
   }
 
   // 2. Remote audio already playing in the page.
@@ -230,8 +241,8 @@
       if (!partial) status.sent++;
     };
     let done = false;
-    // Checkpoint every 5 s: feeds the subtitles, and closing the tab loses 5 s at most.
-    const cp = setInterval(() => post(true), 5000);
+    // Checkpoint every 3 s: feeds the subtitles, and closing the tab loses 3 s at most.
+    const cp = setInterval(() => post(true), 3000);
     r.onstop = () => { done = true; clearInterval(cp); post(false); };
     r.start(1000);
     rec = r;

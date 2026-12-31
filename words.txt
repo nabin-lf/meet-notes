@@ -1,3 +1,4 @@
 Work meeting about the release.
 Hotfix, pull request, staging, production.
 ホットフィックス, プルリク, ステージング, 本番, マージ.
+नमस्ते, आजको बैठकमा सफ्टवेयरको कामबारे कुरा गर्छौं। समस्या, परीक्षण, भुक्तानी, ग्राहक।

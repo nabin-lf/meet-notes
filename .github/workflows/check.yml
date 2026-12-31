@@ -1,0 +1,38 @@
+name: check
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  install:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.13" }
+      - run: python -X utf8 test_helper.py
+      - run: node --check extension/content.js && node --check extension/background.js && node --check extension/audio-main.js
+        shell: bash
+      - name: Name
+        shell: bash
+        run: mkdir -p ~/.local/share/meet-notes && echo "Test Person" > ~/.local/share/meet-notes/name.txt
+      - name: Install (Windows)
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: powershell -ExecutionPolicy Bypass -File install.ps1 --model small-q5_1 --no-start
+      - name: Install (macOS, Linux)
+        if: runner.os != 'Windows'
+        run: bash install.sh --model small-q5_1 --no-start
+      - name: Start the helper and wait for Whisper
+        shell: bash
+        run: |
+          python -X utf8 ~/.local/share/meet-notes/helper.py &
+          for i in $(seq 60); do
+            curl -fs http://127.0.0.1:47823/status && curl -fs http://127.0.0.1:47824/ >/dev/null && exit 0
+            sleep 2
+          done
+          cat ~/.local/share/meet-notes/*.log; exit 1

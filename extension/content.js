@@ -2,7 +2,7 @@
 // - Notes come from audio (audio-main.js). Captions are read only if you turn them on.
 // - Records caption lines (speaker, text, time), participants, start/end time.
 // - Sends the whole meeting to the background worker every 30 s and when you leave.
-(() => {
+(function start() {
   // One live copy only: a newer copy (after an extension reload) takes over.
   const token = Math.random().toString(36).slice(2);
   window.__meetNotesLoaded = token;
@@ -23,7 +23,14 @@
   }
   const openNotes = () => tell({ type: "meet-notes-open", code }) || window.open("http://127.0.0.1:47823/", "_blank");
 
-  const code = (location.pathname.match(/[a-z]{3}-[a-z]{4}-[a-z]{3}/) || [])[0];
+  // "New meeting", and going from one call to the next, change the address without
+  // loading the page again. So begin afresh whenever another meeting code appears.
+  const here = () => (location.pathname.match(/[a-z]{3}-[a-z]{4}-[a-z]{3}/) || [])[0];
+  const code = here();
+  const moved = _si(() => {
+    if (!alive()) return clearInterval(moved);
+    if (here() && here() !== code) { clearInterval(moved); start(); }
+  }, 500);
   if (!code) return;
 
   const state = {
@@ -508,7 +515,7 @@
     glass.classList.toggle("paused", audio.paused);
     $(".time").textContent = audio.paused ? "Paused" : clock(began() ? Date.now() - began() : 0);
     const n = state.participants.size;
-    const sub = audio.ctx === "suspended" ? "Click the page to start" : audio.micError ? "No access to your mic"
+    const sub = helperOff ? "Helper is off. Audio is kept" : audio.ctx === "suspended" ? "Click the page to start" : audio.micError ? "No access to your mic"
       : !audio.recording && !audio.paused ? "Starting" : !audio.paused && !audio.remote && !audio.decoded ? "No sound from others yet"
       : n > 1 ? `${n} people` : "";
     if ($(".sub").textContent !== sub) $(".sub").textContent = sub;
@@ -616,12 +623,13 @@
       c.classList.toggle("on", c.readyState >= 2 && c.videoWidth > 0 && !!t && t.readyState === "live" && !t.muted && q > 0);
     }
   }
-  let asked = 0;
+  let asked = 0, helperOff = false;
   setInterval(() => {
     const live = !audio.paused && !sharing() && (!!(fw && !fw.closed) || (ccOn && !document.hidden));
     if (!inCall() || Date.now() - asked < (live ? 1500 : 10000)) return;
     asked = Date.now();
     tell({ type: "meet-notes-latest", code, live }, (r) => {
+      helperOff = !r;
       if (r && r.lines) { latest = r; remember(r.live || []); }
     });
   }, 500);
